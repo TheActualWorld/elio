@@ -184,8 +184,9 @@ jobs:
           path: android-out/*.apk
 
   release:
-    needs: [build-linux, build-windows, build-macos, build-android]
-    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
+    needs: [build-linux, build-windows, build-android]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-android.result == 'success')
+
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -200,3 +201,17 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: release-files/*
+
+  release-macos:
+    needs: [build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-artifacts
+          path: macos-files
+      - name: Attach macOS DMG to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: macos-files/*
