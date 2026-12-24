@@ -379,7 +379,9 @@ class MpvEngine(QObject):
                 lavfi_parts.append("dynaudnorm=f=150:g=15:p=0.9:m=6.0")
 
             if d.soft_limiter and lavfi_parts:
-                lavfi_parts.append("alimiter=limit=0.97:attack=3:release=50")
+                # Transparent lookahead limiter with Auto Release Control (asc=1) and slow
+                # release so +15dB EQ preamp boosts headroom without waveshaper fuzz or 50ms pumping.
+                lavfi_parts.append("alimiter=limit=0.98:attack=5:release=350:asc=1:asc_level=1.0")
 
             filters: list[str] = []
             if lavfi_parts:
@@ -406,8 +408,12 @@ class MpvEngine(QObject):
 
     # ── Internal helpers ──────────────────────────────────────────
 
-    def _effective_volume(self) -> int:
-        return 0 if self._muted else self._volume
+    def _effective_volume(self) -> float:
+        if self._muted or self._volume <= 0:
+            return 0.0
+        # libmpv applies cubic volume scaling ((v/100)^3), making 50-80% noticeably
+        # quieter than AIMP/BASS. Compensate to ~(v/100)^1.44 while keeping 100% = 0 dB.
+        return 100.0 * ((self._volume / 100.0) ** 0.48)
 
     def _ramp_volume_async(self, start: float, end: float, duration_ms: int, token: int | None = None) -> None:
         if token is None:
