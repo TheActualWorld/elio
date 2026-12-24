@@ -153,9 +153,39 @@ jobs:
           name: macos-artifacts
           path: Elio-*-macos-arm64.dmg
 
+
+  build-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Generate CI signing keystore
+        run: |
+          keytool -genkeypair -v -keystore android/release.jks -storepass miniaimp2026 -keypass miniaimp2026 -alias miniaimp -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Elio,O=TheActualWorld,C=US"
+      - name: Build Android ABI APKs
+        working-directory: android
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="${{ github.event.inputs.tag || 'v1.0.0' }}"; fi
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          mkdir -p ../android-out
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "../android-out/Elio-${TAG}-android-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "../android-out/Elio-${TAG}-android-armeabi-v7a.apk"
+          cp app/build/outputs/apk/release/app-x86-release.apk "../android-out/Elio-${TAG}-android-x86.apk"
+          cp app/build/outputs/apk/release/app-x86_64-release.apk "../android-out/Elio-${TAG}-android-x86_64.apk"
+          cp app/build/outputs/apk/release/app-universal-release.apk "../android-out/Elio-${TAG}-android-universal.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-artifacts
+          path: android-out/*.apk
+
   release:
-    needs: [build-linux, build-windows, build-macos]
-    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
+    needs: [build-linux, build-windows, build-macos, build-android]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
