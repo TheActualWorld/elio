@@ -1,0 +1,171 @@
+name: Release Elio
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv2 libmpv-dev libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libdbus-1-3 squashfs-tools desktop-file-utils wget
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build with PyInstaller
+        run: |
+          pyinstaller --noconfirm --onedir --windowed --name Elio \
+            --add-data "assets:assets" \
+            --hidden-import PySide6.QtSvg \
+            main.py
+      - name: Package AppImage and tarball
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="${{ github.event.inputs.tag || 'v1.0.0' }}"; fi
+          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/icons/hicolor/scalable/apps
+          cp -r dist/Elio/* AppDir/usr/bin/
+          cp -L /usr/lib/x86_64-linux-gnu/libmpv.so.2 AppDir/usr/bin/_internal/ || true
+          cat <<'ICON' > AppDir/elio.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+            <rect width="256" height="256" rx="56" fill="#0a0a0a"/>
+            <circle cx="128" cy="128" r="76" fill="none" stroke="#ffffff" stroke-width="14"/>
+            <circle cx="128" cy="128" r="22" fill="#ffffff"/>
+          </svg>
+          ICON
+          cp AppDir/elio.svg AppDir/usr/share/icons/hicolor/scalable/apps/elio.svg
+          cat <<'DESK' > AppDir/elio.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=Elio
+          Exec=Elio
+          Icon=elio
+          Categories=AudioVideo;Audio;Player;
+          Terminal=false
+          DESK
+          cat <<'RUN' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="$HERE/usr/bin/_internal:$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
+          exec "$HERE/usr/bin/Elio" "$@"
+          RUN
+          chmod +x AppDir/AppRun
+          wget -q -O appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "Elio-${TAG}-linux-x86_64.AppImage"
+          tar -czf "Elio-${TAG}-linux-x86_64.tar.gz" -C dist Elio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            Elio-*-linux-x86_64.AppImage
+            Elio-*-linux-x86_64.tar.gz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Download libmpv-2.dll
+        shell: pwsh
+        run: |
+          $headers = @{ "User-Agent" = "Elio-CI" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-[0-9].*\.7z$' } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64.*\.7z$' } | Select-Object -First 1
+          }
+          Write-Host "Downloading $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv_dev -y | Out-Null
+          New-Item -ItemType Directory -Force -Path mpv_bin | Out-Null
+          Get-ChildItem -Path mpv_dev -Recurse -Filter "*.dll" | Copy-Item -Destination mpv_bin -Force
+          Get-ChildItem mpv_bin
+      - name: Build Windows exe
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag.StartsWith("v")) { $tag = "${{ github.event.inputs.tag }}" ; if (-not $tag) { $tag = "v1.0.0" } }
+          $dll = Get-ChildItem -Path mpv_bin -Filter "*mpv*.dll" | Select-Object -First 1
+          if (-not $dll) { throw "libmpv DLL not found" }
+          pyinstaller --noconfirm --onefile --windowed --name "Elio-${tag}-windows-x64" `
+            --add-data "assets;assets" `
+            --add-binary "$($dll.FullName);." `
+            --hidden-import PySide6.QtSvg `
+            main.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/Elio-*-windows-x64.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install mpv via Homebrew
+        run: |
+          brew install mpv
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip3 install -r requirements.txt pyinstaller
+      - name: Build macOS app & dmg
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="${{ github.event.inputs.tag || 'v1.0.0' }}"; fi
+          MPV_LIB="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          if [ ! -f "$MPV_LIB" ]; then MPV_LIB="$(brew --prefix mpv)/lib/libmpv.dylib"; fi
+          pyinstaller --noconfirm --onedir --windowed --name Elio \
+            --add-data "assets:assets" \
+            --add-binary "${MPV_LIB}:." \
+            --hidden-import PySide6.QtSvg \
+            main.py
+          hdiutil create -volname "Elio" -srcfolder dist/Elio.app -ov -format UDZO "Elio-${TAG}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: Elio-*-macos-arm64.dmg
+
+  release:
+    needs: [build-linux, build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Elio ${{ github.ref_name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: release-files/*

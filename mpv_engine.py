@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import locale
+import os
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -13,7 +16,53 @@ from PySide6.QtCore import QObject, Signal
 
 from theme import DEFAULT_EQ_PRESETS, EQ_FREQS
 
-_lib = ctypes.CDLL("libmpv.so.2")
+
+def _load_libmpv() -> ctypes.CDLL:
+    """Load libmpv across Linux, Windows, and macOS (including PyInstaller bundles)."""
+    if sys.platform == "win32":
+        names = ["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll", "libmpv.dll"]
+    elif sys.platform == "darwin":
+        names = [
+            "libmpv.2.dylib",
+            "libmpv.dylib",
+            "/opt/homebrew/lib/libmpv.2.dylib",
+            "/opt/homebrew/lib/libmpv.dylib",
+            "/usr/local/lib/libmpv.2.dylib",
+            "/usr/local/lib/libmpv.dylib",
+        ]
+    else:
+        names = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+
+    search_dirs: list[str] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.append(meipass)
+        search_dirs.append(os.path.join(meipass, "lib"))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    search_dirs.append(exe_dir)
+    search_dirs.append(os.path.join(os.path.dirname(exe_dir), "Frameworks"))
+
+    for d in search_dirs:
+        for name in names:
+            if os.path.isabs(name):
+                continue
+            cand = os.path.join(d, name)
+            if os.path.exists(cand):
+                return ctypes.CDLL(cand)
+
+    for name in names:
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            pass
+
+    found = ctypes.util.find_library("mpv")
+    if found:
+        return ctypes.CDLL(found)
+    raise RuntimeError(f"Could not locate libmpv shared library on {sys.platform}")
+
+
+_lib = _load_libmpv()
 
 _MPV_FORMAT_NONE = 0
 _MPV_FORMAT_STRING = 1
